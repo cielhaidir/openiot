@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/arduino-lint-action@v2
+        with:
+          library-manager: update
+          compliance: strict
+
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - fqbn: esp32:esp32:esp32
+            platform: esp32:esp32
+            source-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          - fqbn: esp8266:esp8266:nodemcuv2
+            platform: esp8266:esp8266
+            source-url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: ${{ matrix.board.fqbn }}
+          platforms: |
+            - name: ${{ matrix.board.platform }}
+              source-url: ${{ matrix.board.source-url }}
+          libraries: |
+            - source-path: ./
+            - name: PubSubClient
+          sketch-paths: |
+            - examples/Basic
+            - examples/Provisioning
+            - examples/ESP32_Gas_Alarm
+          enable-warnings-report: false
+
+  release:
+    # Push a tag equal to library.properties version (e.g. 0.3.3) to publish.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [lint, compile]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches library.properties
+        run: |
+          v=$(grep '^version=' library.properties | cut -d= -f2)
+          [ "$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != version $v"; exit 1; }
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "OpenIoT $GITHUB_REF_NAME"
