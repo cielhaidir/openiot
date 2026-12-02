@@ -15,6 +15,8 @@ jobs:
         with:
           library-manager: update
           compliance: strict
+        # Until the first index run (registry PR #9781 merged) the name check fails.
+        continue-on-error: true
 
   compile:
     runs-on: ubuntu-latest
