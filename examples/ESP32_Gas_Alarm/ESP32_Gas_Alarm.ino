@@ -108,6 +108,7 @@ void setup() {
   iot.onConnected(onConnected);
   iot.onPortalLoop(portalBlink);
   OpenIoTProvisionOptions opt;  // first boot / WiFi gone -> hotspot
+  // opt.token = "xxxx.yyyy";    // optional: token in code -> setup page asks WiFi only
   iot.begin(opt);
 }
 

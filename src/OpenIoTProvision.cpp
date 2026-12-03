@@ -97,13 +97,14 @@ static void appendNetworks(String& h, const char* current) {
   h += F("<p><a href=/rescan>&#8635; Scan again</a></p>");
 }
 
-static void sendForm(OpenIoTWebServer& srv, const OpenIoTConfig& cur, const char* err, const char* apName, bool wifiOnly) {
+// mode: 0 = full setup, 1 = WiFi only (token kept), 2 = full setup but token comes from code
+static void sendForm(OpenIoTWebServer& srv, const OpenIoTConfig& cur, const char* err, const char* apName, int mode) {
   String h;
   h.reserve(4096);
   h += FPSTR(PAGE_HEAD);
   char esc[200];
   h += F("<h2>");
-  h += wifiOnly ? F("Change WiFi") : F("Device setup");
+  h += mode == 1 ? F("Change WiFi") : F("Device setup");
   h += F("</h2><p class=m>");
   openiot_html_escape(esc, sizeof(esc), apName);
   h += esc;
@@ -120,19 +121,37 @@ static void sendForm(OpenIoTWebServer& srv, const OpenIoTConfig& cur, const char
   openiot_html_escape(esc, sizeof(esc), cur.ssid);
   h += esc;
   h += F("\"><label>WiFi password</label><input name=pass type=password maxlength=64 placeholder='leave empty for open WiFi'>");
-  if (!wifiOnly) {
-    h += F("<label>Device token</label><input name=token required maxlength=111 placeholder='xxxx.yyyy' value=\"");
+  if (mode == 0) {
+    h += F("<label>Device token (optional)</label><input name=token maxlength=111 placeholder='xxxx.yyyy' value=\"");
     openiot_html_escape(esc, sizeof(esc), cur.token);
     h += esc;
-    h += F("\"><label>Server</label><input name=host maxlength=63 value=\"");
+    h += F("\">");
+  }
+  if (mode != 1) {
+    h += F("<details><summary class=m>Advanced</summary><label>Server</label><input name=host maxlength=63 value=\"");
     openiot_html_escape(esc, sizeof(esc), cur.host);
     h += esc;
     h += F("\"><label>Port</label><input name=port type=number min=1 max=65535 value=\"");
     h += String(cur.port);
-    h += F("\">");
+    h += F("\"></details>");
   }
   h += F("<button>Save &amp; connect</button></form></body></html>");
   srv.send(200, "text/html", h);
+}
+
+// Last STA disconnect reason (same codes on ESP32 and ESP8266):
+// 201 = AP not found, 202/15/204 = wrong password / handshake failed.
+static volatile int g_staReason = 0;
+
+static const __FlashStringHelper* reasonText(int r) {
+  if (r == 201 || r == 210 || r == 211 || r == 212) return F("WiFi not found (no AP found). Check the name, move closer, or make sure it is 2.4 GHz.");
+  if (r == 202 || r == 15 || r == 204 || r == 2 || r == 23) return F("Wrong WiFi password.");
+  return F("Could not connect to this WiFi.");
+}
+
+static void scanNow() {
+  WiFi.scanDelete();
+  WiFi.scanNetworks(false, false);  // blocking ~2-4 s, reliable
 }
 
 bool OpenIoT::startPortal(const char* apName, const char* apPass, uint32_t timeoutMs) {
@@ -154,83 +173,165 @@ bool OpenIoT::_portal(const char* apName, const char* apPass, uint32_t timeoutMs
     cur.port = OPENIOT_DEFAULT_PORT;
   }
   cur.pass[0] = 0;  // never echo the saved password
+  const int mode = wifiOnly ? 1 : ((_codeToken && *_codeToken) ? 2 : 0);
 
+  // Stop any pending STA connect attempt first: a station that keeps retrying
+  // hops channels, which makes the hotspot drop phones and scans come back empty.
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
   WiFi.disconnect();
+  delay(100);
   WiFi.mode(WIFI_AP_STA);
+#if !defined(ESP8266)
+  WiFi.setSleep(false);
+#endif
+  scanNow();
   WiFi.softAP(apName, (apPass && strlen(apPass) >= 8) ? apPass : nullptr);
-  delay(200);
+  delay(300);
   IPAddress ip = WiFi.softAPIP();
-  WiFi.scanNetworks(true);  // async; page shows "Scanning…" until done
   Serial.printf("[OpenIoT] setup portal: join WiFi \"%s\" then open http://%s\n", apName, ip.toString().c_str());
+
+#if defined(ESP8266)
+  WiFiEventHandler onDisc = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& e) { g_staReason = e.reason; });
+#else
+  wifi_event_id_t onDisc = WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { g_staReason = info.wifi_sta_disconnected.reason; },
+                                        ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+#endif
 
   DNSServer dns;
   dns.start(53, "*", ip);
   OpenIoTWebServer srv(80);
   bool saved = false;
   String err;
+  // Connection test after "Save": 0 idle, 1 testing, 2 ok, 3 failed
+  int test = 0;
+  uint32_t testStart = 0;
+  OpenIoTConfig pending;
 
-  bool keepCreds = wifiOnly && openiot_token_valid(cur.token);
-  srv.on("/", HTTP_GET, [&]() { sendForm(srv, cur, err.c_str(), apName, keepCreds); });
+  srv.on("/", HTTP_GET, [&]() { sendForm(srv, cur, err.c_str(), apName, mode); });
   srv.on("/rescan", HTTP_GET, [&]() {
-    WiFi.scanDelete();
-    WiFi.scanNetworks(true);
+    scanNow();
     srv.sendHeader("Location", "/", true);
     srv.send(302, "text/plain", "");
   });
   srv.on("/save", HTTP_POST, [&]() {
     OpenIoTConfig c;
     memset(&c, 0, sizeof(c));
-    bool fit = openiot_copy(c.ssid, sizeof(c.ssid), srv.arg("ssid").c_str()) &
-               openiot_copy(c.pass, sizeof(c.pass), srv.arg("pass").c_str());
-    if (keepCreds) {
+    String ssid = srv.arg("ssid");
+    ssid.trim();
+    bool fit = openiot_copy(c.ssid, sizeof(c.ssid), ssid.c_str()) & openiot_copy(c.pass, sizeof(c.pass), srv.arg("pass").c_str());
+    if (mode == 1) {
       memcpy(c.token, cur.token, sizeof(c.token));
       memcpy(c.host, cur.host, sizeof(c.host));
       c.port = cur.port;
     } else {
-      fit = fit & openiot_copy(c.token, sizeof(c.token), srv.arg("token").c_str());
+      String t = srv.arg("token");
+      t.trim();
+      fit = fit & openiot_copy(c.token, sizeof(c.token), mode == 2 ? "" : t.c_str());
       String host = srv.arg("host");
       host.trim();
       openiot_copy(c.host, sizeof(c.host), host.length() ? host.c_str() : OPENIOT_DEFAULT_HOST);
       long port = srv.arg("port").toInt();
       c.port = (port > 0 && port < 65536) ? (uint16_t)port : OPENIOT_DEFAULT_PORT;
     }
-    if (!fit || !c.ssid[0] || !openiot_token_valid(c.token)) {
-      err = F("Invalid input: check WiFi name and token (format id.secret).");
-      if (!keepCreds) memcpy(&cur, &c, sizeof(c));
+    if (!fit || !c.ssid[0] || (c.token[0] && !openiot_token_valid(c.token))) {
+      err = c.ssid[0] ? F("Device token format is id.secret (or leave it empty).") : F("Choose a WiFi network.");
+      memcpy(&cur, &c, sizeof(c));
       cur.pass[0] = 0;
-      sendForm(srv, cur, err.c_str(), apName, keepCreds);
+      sendForm(srv, cur, err.c_str(), apName, mode);
       return;
     }
-    if (!saveConfig(c)) {
-      err = F("Could not save to flash.");
-      sendForm(srv, cur, err.c_str(), apName, keepCreds);
+    pending = c;
+    memcpy(&cur, &c, sizeof(c));
+    cur.pass[0] = 0;
+    err = "";
+    g_staReason = 0;
+    WiFi.disconnect();
+    delay(50);
+    WiFi.begin(c.ssid, c.pass);
+    test = 1;
+    testStart = millis();
+    srv.sendHeader("Location", "/status", true);
+    srv.send(302, "text/plain", "");
+  });
+  srv.on("/status", HTTP_GET, [&]() {
+    if (test == 0) {
+      srv.sendHeader("Location", "/", true);
+      srv.send(302, "text/plain", "");
       return;
     }
+    if (test == 3) {  // failed: show the form again with the reason
+      test = 0;
+      sendForm(srv, cur, err.c_str(), apName, mode);
+      return;
+    }
+    char esc[100];
+    openiot_html_escape(esc, sizeof(esc), pending.ssid);
     String h = FPSTR(PAGE_HEAD);
-    h += F("<h2>Saved</h2><p>The device restarts and connects to your WiFi. You can close this page.</p></body></html>");
+    if (test == 1) {
+      h.replace(F("<title>"), F("<meta http-equiv=refresh content=2><title>"));
+      h += F("<h2>Connecting&hellip;</h2><p>Trying WiFi <b>");
+      h += esc;
+      h += F("</b>. This takes up to 20 seconds.</p><p class=m>If this page stops loading, reconnect your phone to the ");
+      openiot_html_escape(esc, sizeof(esc), apName);
+      h += esc;
+      h += F(" hotspot and open <a href=/status>this page</a> again.</p></body></html>");
+    } else {
+      h += F("<h2>&#10004; Connected</h2><p>WiFi <b>");
+      h += esc;
+      h += F("</b> works (IP ");
+      h += WiFi.localIP().toString();
+      h += F("). Settings saved, the device restarts now. You can close this page.</p></body></html>");
+      saved = true;
+    }
     srv.send(200, "text/html", h);
-    saved = true;
   });
   // Captive-portal probes (Android/iOS/Windows) -> redirect to the form.
   srv.onNotFound([&]() {
-    srv.sendHeader("Location", String("http://") + ip.toString() + "/", true);
+    srv.sendHeader("Location", String("http://") + ip.toString() + (test ? "/status" : "/"), true);
     srv.send(302, "text/plain", "");
   });
   srv.begin();
 
   uint32_t t0 = millis();
-  while (!saved && (timeoutMs == 0 || millis() - t0 < timeoutMs)) {
+  while (!saved && (timeoutMs == 0 || test || millis() - t0 < timeoutMs)) {
     dns.processNextRequest();
     srv.handleClient();
+    if (test == 1) {
+      wl_status_t st = WiFi.status();
+      int r = g_staReason;
+      bool hardFail = r == 201 || r == 202 || r == 15 || r == 204 || r == 210 || r == 211 || r == 212;
+      if (st == WL_CONNECTED) {
+        if (saveConfig(pending)) {
+          test = 2;
+          Serial.printf("[OpenIoT] WiFi \"%s\" ok, saved\n", pending.ssid);
+        } else {
+          test = 3;
+          err = F("Could not save to flash.");
+        }
+      } else if ((hardFail && millis() - testStart > 6000) || millis() - testStart > 20000) {
+        err = reasonText(r ? r : (st == WL_NO_SSID_AVAIL ? 201 : 0));
+        Serial.printf("[OpenIoT] WiFi \"%s\" failed (status %d, reason %d)\n", pending.ssid, (int)st, r);
+        WiFi.disconnect();
+        test = 3;
+        t0 = millis();  // give the user the full timeout again
+      }
+    }
     if (_portalLoop) _portalLoop();
     delay(5);
     yield();
   }
-  delay(800);  // let the response flush
+  delay(1500);  // let the last page flush
   srv.stop();
   dns.stop();
+#if defined(ESP8266)
+  onDisc = nullptr;
+#else
+  WiFi.removeEvent(onDisc);
+#endif
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   if (saved) {
     Serial.println(F("[OpenIoT] config saved, restarting"));
     delay(200);
@@ -262,6 +363,7 @@ bool OpenIoT::startConfigPortal(uint32_t timeoutMs, const char* apName, const ch
 
 void OpenIoT::begin(const OpenIoTProvisionOptions& opt) {
   _provisioned = true;
+  _codeToken = opt.token;
   if (opt.resetPin >= 0) {
     pinMode(opt.resetPin, INPUT_PULLUP);
     delay(50);
@@ -277,7 +379,9 @@ void OpenIoT::begin(const OpenIoTProvisionOptions& opt) {
   }
   _ssid = _cfg.ssid;
   _pass = _cfg.pass;
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(_cfg.ssid, _cfg.pass);
   Serial.printf("[OpenIoT] WiFi \"%s\"", _cfg.ssid);
   uint32_t t0 = millis();
@@ -292,6 +396,11 @@ void OpenIoT::begin(const OpenIoTProvisionOptions& opt) {
     return;
   }
   Serial.println(F(" ok"));
-  config(_cfg.token, _cfg.host, _cfg.port);
-  _connect();
+  const char* tok = _cfg.token[0] ? _cfg.token : _codeToken;
+  if (tok && *tok) {
+    config(tok, _cfg.host, _cfg.port);
+    _connect();
+  } else {
+    Serial.println(F("[OpenIoT] no device token: set opt.token in code or in the setup page"));
+  }
 }

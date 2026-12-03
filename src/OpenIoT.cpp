@@ -132,6 +132,12 @@ void OpenIoT::run() {
     }
     return;
   }
+  if (!_id[0]) {  // no device token yet (begin(opt) without token)
+    static bool warned = false;
+    if (!warned) Serial.println(F("[OpenIoT] no device token: set opt.token in code or in the setup page"));
+    warned = true;
+    return;
+  }
   if (!_mqtt.connected()) {
     if (millis() - _lastTry > _backoff) {
       _lastTry = millis();

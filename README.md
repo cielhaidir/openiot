@@ -25,7 +25,7 @@ void loop() {
 - **Virtual pins** `V0`…`V31`: `write(Vn, value)` for int/long/float/bool/string, and `ON_WRITE(Vn)` handlers with `param.asInt() / asFloat() / asStr() / asBool()`.
 - **TLS by default** (port 8883) with a bundled Let's Encrypt root. NTP is synced before the handshake so the certificate can be checked.
 - **Reliable**: reconnects with backoff, reports online/offline (MQTT last will), and replays the last dashboard value of each pin on reconnect.
-- **WiFi setup portal**: `iot.begin()` with no arguments. On first boot the board opens a WiFi network `OpenIoT-XXXXXX` with a setup page (WiFi list, password, device token). Settings are kept in flash and protected by a CRC.
+- **WiFi setup portal**: `iot.begin()` with no arguments. On first boot the board opens a WiFi network `OpenIoT-XXXXXX` with a setup page (WiFi list, password; device token optional). After **Save** the board tests the WiFi first and shows *Connected* or the reason it failed (e.g. *WiFi not found* / *wrong password*) instead of restarting blindly. Settings are kept in flash and protected by a CRC.
 - **OTA updates** from the dashboard: the image is downloaded over HTTPS and its size, SHA-256 and image header are checked before the board reboots.
 
 ## Installation
@@ -45,7 +45,7 @@ void loop() {
 | Call | Description |
 |---|---|
 | `begin(token, ssid, pass[, host, port])` | Connect with credentials in code. Default server `mqtt.saidhr.my.id:8883`. |
-| `begin()` / `begin(OpenIoTProvisionOptions)` | Load WiFi + token from flash, or open the setup portal. Options: `apName`, `apPass`, `resetPin`, `wifiTimeoutMs`, `portalTimeoutMs`. |
+| `begin()` / `begin(OpenIoTProvisionOptions)` | Load WiFi (+ token) from flash, or open the setup portal. Options: `token` (put the device token in code so the setup page only asks for WiFi), `apName`, `apPass`, `resetPin`, `wifiTimeoutMs`, `portalTimeoutMs`. |
 | `config(token[, host, port])` | Use when your sketch manages WiFi itself. |
 | `run()` | Call often from `loop()`. |
 | `write(Vn, value)` | Send a value to the dashboard. |

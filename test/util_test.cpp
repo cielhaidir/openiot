@@ -35,6 +35,12 @@ int main() {
   assert(!openiot_cfg_valid(c));
   c.port = 8883;
   assert(openiot_cfg_valid(c));
+  c.token[0] = 0;  // token optional (set in code)
+  openiot_cfg_seal(c);
+  assert(openiot_cfg_valid(c));
+  strcpy(c.token, "bad token");
+  openiot_cfg_seal(c);
+  assert(!openiot_cfg_valid(c));
   memset(&c, 0xFF, sizeof(c));  // erased flash
   assert(!openiot_cfg_valid(c));
   // OTA command parsing

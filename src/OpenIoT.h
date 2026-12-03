@@ -55,6 +55,7 @@ typedef void (*OpenIoTHandler)(const OpenIoTParam& param);
 
 // Options for credential-less begin(): WiFi + token come from the setup portal.
 struct OpenIoTProvisionOptions {
+  const char* token = nullptr;        // device token in code (optional); a token typed in the setup page wins
   const char* apName = nullptr;       // default "OpenIoT-XXXXXX" (MAC suffix)
   const char* apPass = nullptr;       // >= 8 chars for WPA2, nullptr = open AP
   int resetPin = -1;                  // hold LOW at boot ~3 s to erase settings
@@ -149,6 +150,7 @@ class OpenIoT {
   OpenIoTHandler _handlers[OPENIOT_MAX_HANDLERS];
   void (*_onConnected)() = nullptr;
   void (*_portalLoop)() = nullptr;
+  const char* _codeToken = nullptr;
   bool _portal(const char* apName, const char* apPass, uint32_t timeoutMs, bool wifiOnly);
 };
 

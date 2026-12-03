@@ -51,7 +51,7 @@ static inline bool openiot_token_valid(const char* t) {
 static inline bool openiot_cfg_valid(const OpenIoTConfig& c) {
   return c.magic == OPENIOT_CFG_MAGIC && c.crc == openiot_cfg_crc(c) && c.ssid[0] && memchr(c.ssid, 0, sizeof(c.ssid)) &&
          memchr(c.token, 0, sizeof(c.token)) && memchr(c.host, 0, sizeof(c.host)) && memchr(c.pass, 0, sizeof(c.pass)) &&
-         openiot_token_valid(c.token) && c.host[0] && c.port;
+         (!c.token[0] || openiot_token_valid(c.token)) && c.host[0] && c.port;  // token optional (may be set in code)
 }
 
 // Copy with truncation; always NUL-terminates. Returns false if truncated.
