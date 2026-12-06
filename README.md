@@ -27,6 +27,7 @@ void loop() {
 - **Reliable**: reconnects with backoff, reports online/offline (MQTT last will), and replays the last dashboard value of each pin on reconnect.
 - **WiFi setup portal**: `iot.begin()` with no arguments. On first boot the board opens a WiFi network `OpenIoT-XXXXXX` with a setup page (WiFi list, password; device token optional). After **Save** the board tests the WiFi first and shows *Connected* or the reason it failed (e.g. *WiFi not found* / *wrong password*) instead of restarting blindly. Settings are kept in flash and protected by a CRC.
 - **OTA updates** from the dashboard: the image is downloaded over HTTPS and its size, SHA-256 and image header are checked before the board reboots.
+- **Online serial monitor**: print with `iot.log` and the lines appear live in the dashboard (device → **Serial**) on any phone or tablet, while still going to the USB serial. Boot info and OTA progress are sent automatically.
 
 ## Installation
 1. Arduino IDE → **Library Manager** → search **OpenIoT** → Install. This also installs **PubSubClient**.
@@ -50,6 +51,8 @@ void loop() {
 | `run()` | Call often from `loop()`. |
 | `write(Vn, value)` | Send a value to the dashboard. |
 | `ON_WRITE(Vn) { … }` / `onWrite(Vn, fn)` | Handle values from the dashboard. |
+| `log.println(...)` / `log.printf(...)` | Print to USB Serial **and** the dashboard Serial tab (complete lines, max 200 chars, ~20 lines/s; the last 8 lines are kept while offline). |
+| `mirrorSerial(false)` | Stop sending the library's own boot/OTA messages to the dashboard. |
 | `connected()` | MQTT session is up. |
 | `onConnected(fn)` | Callback after each (re)connect. |
 | `setFirmwareVersion("1.0.1")` | Version shown in the dashboard; bump it for every OTA build. |
@@ -62,8 +65,18 @@ void loop() {
 
 Self-hosting a server? Pass your broker host to `begin()` or define `OPENIOT_DEFAULT_HOST` / `OPENIOT_DEFAULT_PORT` before including the header.
 
+## Online serial monitor
+```cpp
+iot.log.println("pump on");
+iot.log.printf("t=%.1f C, h=%d %%\n", t, h);
+```
+Open the device in the dashboard → **Serial**. Only text printed with `iot.log` is sent; plain `Serial.print` stays on the cable.
+
 ## OTA updates
-1. In the Arduino IDE use **Sketch → Export Compiled Binary**.
+Easiest: write the code in the dashboard (device → **Code**) and press **Build & Upload**; the server compiles it and updates the board.
+
+From the Arduino IDE instead:
+1. Use **Sketch → Export Compiled Binary**.
 2. In the dashboard open the device → **Firmware** → upload the `.ino.bin` with a version → **Deploy**.
 3. The board downloads the image over HTTPS, checks it, flashes it and reboots, and the dashboard shows the new version.
 

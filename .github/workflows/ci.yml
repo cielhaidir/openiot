@@ -32,6 +32,7 @@ jobs:
               - examples/Provisioning
               - examples/ESP32_DHT_Relay
               - examples/ESP32_Gas_Alarm
+              - examples/Serial_Monitor
           - fqbn: esp8266:esp8266:nodemcuv2
             platform: esp8266:esp8266
             source-url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
@@ -39,6 +40,7 @@ jobs:
               - examples/Basic
               - examples/Provisioning
               - examples/ESP8266_Button_LED
+              - examples/Serial_Monitor
     steps:
       - uses: actions/checkout@v4
       - uses: arduino/compile-sketches@v1
