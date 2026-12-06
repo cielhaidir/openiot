@@ -3,7 +3,34 @@
 #include <cstdio>
 #include "OpenIoTUtil.h"
 
+static int lines(OpenIoTLineBuf& b, const char* s, char out[][210]) {
+  int k = 0;
+  for (; *s; s++)
+    if (b.put((uint8_t)*s)) {
+      strcpy(out[k++], b.buf);
+      b.clear();
+    }
+  return k;
+}
+
 int main() {
+  {
+    OpenIoTLineBuf b;
+    char out[8][210];
+    assert(lines(b, "abc\r\nde", out) == 1 && strcmp(out[0], "abc") == 0);
+    assert(lines(b, "f\n", out) == 1 && strcmp(out[0], "def") == 0);
+    char big[260];
+    memset(big, 'x', 250);
+    big[250] = 0;
+    assert(lines(b, big, out) == 1 && strlen(out[0]) == 200);  // long line split
+    assert(b.n == 50);  // remainder waits for the newline
+    b.clear();
+    OpenIoTRate r;
+    int ok = 0;
+    for (int i = 0; i < 100; i++) ok += r.allow(1000, 20, 40);  // same ms: burst only
+    assert(ok == 40);
+    assert(r.allow(1100, 20, 40) && r.allow(1100, 20, 40) && !r.allow(1100, 20, 40));  // 0.1 s * 20/s = 2
+  }
   assert(openiot_token_valid("dabc123.SeCrEt9"));
   assert(!openiot_token_valid("nodot"));
   assert(!openiot_token_valid(".secret"));

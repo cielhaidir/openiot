@@ -53,6 +53,30 @@ class OpenIoTParam {
 
 typedef void (*OpenIoTHandler)(const OpenIoTParam& param);
 
+class OpenIoT;
+
+// Online serial monitor: prints to Serial AND to the dashboard (Serial tab).
+//   iot.log.println("hello");  iot.log.printf("t=%.1f\n", t);
+// Lines are sent when the newline arrives (max 200 chars), rate-limited
+// (20 lines/s, burst 40) and buffered (8 lines) while offline.
+class OpenIoTLog : public Print {
+ public:
+  explicit OpenIoTLog(OpenIoT* o) : _o(o) {}
+  size_t write(uint8_t c) override;
+  size_t write(const uint8_t* b, size_t n) override;
+  using Print::write;
+  void _flushQueue();
+ private:
+  OpenIoT* _o;
+  OpenIoTLineBuf _line;
+  OpenIoTRate _rate;
+  static const int QN = 8;
+  char _q[QN][201];
+  int _qh = 0, _qn = 0;
+  uint32_t _dropped = 0;
+  void _emit(const char* line);
+};
+
 // Options for credential-less begin(): WiFi + token come from the setup portal.
 struct OpenIoTProvisionOptions {
   const char* token = nullptr;        // device token in code (optional); a token typed in the setup page wins
@@ -110,6 +134,13 @@ class OpenIoT {
 
   const char* deviceId() const { return _id; }
 
+  // Online serial monitor (dashboard → device → Serial tab).
+  OpenIoTLog log;
+  // Also copy the library's own messages ([OpenIoT] …) to the dashboard.
+  // Your own Serial.print() calls are not captured: use iot.log instead.
+  void mirrorSerial(bool on = true) { _mirror = on; }
+  bool _publishLog(const char* line);
+
   // OTA: firmware version reported to the dashboard (e.g. "1.0.3").
   // Optional: shown on the dashboard. Without it the build is identified as
   // "auto-<first 8 chars of the sketch MD5>" (changes on every new build).
@@ -137,6 +168,7 @@ class OpenIoT {
   OpenIoTOTACmd* _otaPending = nullptr;
   void _otaStatus(const char* state, const char* msg);
   void _doOTA(const OpenIoTOTACmd& cmd);
+  bool _mirror = true;
   bool _provisioned = false;
   bool _tls = false;
   bool _tlsConfigured = false;

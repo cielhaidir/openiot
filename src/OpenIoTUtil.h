@@ -162,3 +162,41 @@ static inline size_t openiot_html_escape(char* dst, size_t cap, const char* src)
   dst[o] = 0;
   return o;
 }
+
+// Line buffer for the online serial monitor: collects printed bytes and
+// returns complete lines (or a full buffer) for publishing.
+struct OpenIoTLineBuf {
+  char buf[201];
+  size_t n = 0;
+  // Feed one byte; returns true when buf holds a line ready to send
+  // (NUL-terminated, without the newline). Call clear() after sending.
+  bool put(uint8_t c) {
+    if (c == '\r') return false;
+    if (c == '\n') {
+      buf[n] = 0;
+      return true;
+    }
+    buf[n++] = (char)c;
+    if (n >= sizeof(buf) - 1) {
+      buf[n] = 0;
+      return true;
+    }
+    return false;
+  }
+  void clear() { n = 0; }
+};
+
+// Simple token bucket: allow `rate` events per second with a burst of `burst`.
+struct OpenIoTRate {
+  uint32_t last = 0;
+  float tokens = 0;
+  bool allow(uint32_t nowMs, float rate, float burst) {
+    if (last == 0) tokens = burst;
+    else tokens += (float)(nowMs - last) * rate / 1000.0f;
+    if (tokens > burst) tokens = burst;
+    last = nowMs ? nowMs : 1;
+    if (tokens < 1.0f) return false;
+    tokens -= 1.0f;
+    return true;
+  }
+};

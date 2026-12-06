@@ -15,7 +15,7 @@ static void _cb(char* topic, byte* payload, unsigned int len) {
   if (OpenIoT::_instance) OpenIoT::_instance->_dispatch(topic, payload, len);
 }
 
-OpenIoT::OpenIoT() : _port(1883), _mqtt(_plain) {
+OpenIoT::OpenIoT() : log(this), _port(1883), _mqtt(_plain) {
   _id[0] = _secret[0] = _host[0] = 0;
   memset(_handlers, 0, sizeof(_handlers));
   _instance = this;
@@ -118,6 +118,22 @@ bool OpenIoT::_connect() {
   }
   _otaStatus("online", "");  // reports running firmware version
   Serial.println(F("[OpenIoT] connected"));
+  log._flushQueue();
+  if (_mirror) {
+    static bool first = true;
+    char m[120];
+    if (first) {
+#if defined(ESP32)
+      snprintf(m, sizeof(m), "[OpenIoT] boot: fw %s, reset reason %d, heap %u", _fwVersion, (int)esp_reset_reason(), (unsigned)ESP.getFreeHeap());
+#else
+      snprintf(m, sizeof(m), "[OpenIoT] boot: fw %s, reset %s, heap %u", _fwVersion, ESP.getResetReason().c_str(), (unsigned)ESP.getFreeHeap());
+#endif
+      first = false;
+    } else {
+      snprintf(m, sizeof(m), "[OpenIoT] reconnected (fw %s, RSSI %d dBm)", _fwVersion, (int)WiFi.RSSI());
+    }
+    _publishLog(m);
+  }
   _backoff = 1000;
   if (_onConnected) _onConnected();
   return true;
@@ -196,3 +212,55 @@ void OpenIoT::write(uint8_t pin, int v) { char b[16]; snprintf(b, sizeof(b), "%d
 void OpenIoT::write(uint8_t pin, long v) { char b[24]; snprintf(b, sizeof(b), "%ld", v); write(pin, b); }
 void OpenIoT::write(uint8_t pin, unsigned long v) { char b[24]; snprintf(b, sizeof(b), "%lu", v); write(pin, b); }
 void OpenIoT::write(uint8_t pin, float v, uint8_t d) { char b[32]; dtostrf(v, 0, d, b); write(pin, b); }
+
+// ---- online serial monitor ----
+bool OpenIoT::_publishLog(const char* line) {
+  if (!_id[0] || !_mqtt.connected()) return false;
+  char t[64];
+  snprintf(t, sizeof(t), "d/%s/log", _id);
+  return _mqtt.publish(t, line);
+}
+
+void OpenIoTLog::_emit(const char* line) {
+  if (!_rate.allow(millis(), 20, 40)) {
+    _dropped++;
+    return;
+  }
+  _flushQueue();
+  if (_qn == 0 && _o->_publishLog(line)) return;
+  // offline (or publish failed): keep the newest QN lines
+  int idx = (_qh + _qn) % QN;
+  if (_qn == QN) {
+    _qh = (_qh + 1) % QN;
+    _dropped++;
+  } else {
+    _qn++;
+  }
+  openiot_copy(_q[idx], sizeof(_q[idx]), line);
+}
+
+void OpenIoTLog::_flushQueue() {
+  if (_dropped && _qn == 0) {
+    char m[48];
+    snprintf(m, sizeof(m), "[OpenIoT] %lu log lines dropped", (unsigned long)_dropped);
+    if (_o->_publishLog(m)) _dropped = 0;
+  }
+  while (_qn > 0 && _o->_publishLog(_q[_qh])) {
+    _qh = (_qh + 1) % QN;
+    _qn--;
+  }
+}
+
+size_t OpenIoTLog::write(uint8_t c) {
+  Serial.write(c);
+  if (_line.put(c)) {
+    _emit(_line.buf);
+    _line.clear();
+  }
+  return 1;
+}
+
+size_t OpenIoTLog::write(const uint8_t* b, size_t n) {
+  for (size_t i = 0; i < n; i++) write(b[i]);
+  return n;
+}

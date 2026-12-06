@@ -76,6 +76,12 @@ void OpenIoT::_otaStatus(const char* state, const char* msg) {
   _mqtt.publish(t, p);
   _mqtt.loop();
   Serial.printf("[OpenIoT] OTA %s %s\n", state, msg ? msg : "");
+  if (_mirror && strcmp(state, "online") != 0) {
+    char m[160];
+    snprintf(m, sizeof(m), "[OpenIoT] OTA %s %s", state, msg ? msg : "");
+    _publishLog(m);
+    _mqtt.loop();
+  }
 }
 
 // Performs the update. Returns only on failure (success reboots).
